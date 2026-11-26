@@ -90,15 +90,20 @@ async function registerCard(dto, userId) {
     ?? externalCard.image;
 
   // Consultar precio oficial en vivo de TCGPlayer solo si la carta se guarda con código de set
+  // Con timeout de 6s para no bloquear el botón de Agregar si TCGPlayer / TCGCSV tarda en responder
   let livePrice = { marketPrice: null, lowPrice: null };
   if (dto.setCode && dto.setCode.trim()) {
     try {
-      livePrice = await tcgPlayerService.getPriceForCard(
+      const pricePromise = tcgPlayerService.getPriceForCard(
         externalCard.name,
         dto.setCode,
         dto.rarity,
         dto.setName
       );
+      const timeoutPromise = new Promise((_, reject) =>
+        setTimeout(() => reject(new Error('Timeout consultando TCGPlayer')), 6000)
+      );
+      livePrice = await Promise.race([pricePromise, timeoutPromise]);
     } catch (err) {
       logger.warn(`⚠️ Error al consultar precio TCGPlayer para "${externalCard.name}" (${dto.setCode}): ${err.message}`);
     }

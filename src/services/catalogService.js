@@ -196,7 +196,7 @@ const loadFromStorage = async () => {
 const loadFromYGOProdeck = async () => {
   try {
     logger.info('📦 Descargando catálogo fresco de YGOProdeck...');
-    const response = await axios.get(YGO_API_ALL_CARDS_URL);
+    const response = await axios.get(YGO_API_ALL_CARDS_URL, { timeout: 20000 });
     const cards    = response.data.data;
 
     catalog  = buildIndex(cards);
@@ -248,7 +248,12 @@ let initPromise = null;
 
 const initCatalog = () => {
   if (!initPromise) {
-    initPromise = _initCatalogInternal();
+    initPromise = _initCatalogInternal().finally(() => {
+      if (!isLoaded) {
+        // Si falló la inicialización, limpiar la promesa para que el siguiente request pueda reintentar
+        initPromise = null;
+      }
+    });
   }
   return initPromise;
 };

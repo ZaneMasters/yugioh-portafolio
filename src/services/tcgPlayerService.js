@@ -106,7 +106,7 @@ function findBestRarityMatch(products, targetRarity) {
 }
 
 const csvAxios = axios.create({
-  timeout: 10000,
+  timeout: 6000,
   headers: {
     'Accept': 'application/json',
     'User-Agent': 'YugiohPortfolio/1.0 (https://yugioh-8fc03.web.app)',
@@ -114,7 +114,7 @@ const csvAxios = axios.create({
 });
 
 const tcgAxios = axios.create({
-  timeout: 10000,
+  timeout: 5000,
   headers: {
     'Content-Type': 'application/json',
     'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0.0.0 Safari/537.36',

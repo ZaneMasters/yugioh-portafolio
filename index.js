@@ -33,8 +33,8 @@ app.use((req, res, next) => {
 exports.api = onRequest(
   {
     region: 'us-central1',
-    memory: '256MiB',
-    timeoutSeconds: 30,
+    memory: '512MiB',
+    timeoutSeconds: 60,
     // Las variables de entorno se configuran con:
     // firebase functions:config:set o en Firebase Console → Functions → Configuration
   },

@@ -119,15 +119,20 @@ export default function SearchPage() {
 
   const handleAdd = async (card, qty, folderIdOrRarity, extraPayload = {}) => {
     setAddingId(card.cardId)
-    if (destination === 'inventory') {
-      const folderId = folderIdOrRarity
-      const payload = { cardId: card.cardId, quantity: qty, ...extraPayload }
-      if (folderId) payload.folderIds = [folderId];
-      await addCardInventory(payload)
-    } else {
-      await addCardWishlist({ cardId: card.cardId, rarity: folderIdOrRarity, quantity: qty })
+    try {
+      if (destination === 'inventory') {
+        const folderId = folderIdOrRarity
+        const payload = { cardId: card.cardId, quantity: qty, ...extraPayload }
+        if (folderId) payload.folderIds = [folderId];
+        await addCardInventory(payload)
+      } else {
+        await addCardWishlist({ cardId: card.cardId, rarity: folderIdOrRarity, quantity: qty })
+      }
+    } catch {
+      // El toast de error ya se muestra en el hook useCards / useWishlist
+    } finally {
+      setAddingId(null)
     }
-    setAddingId(null)
   }
 
   // Paginación
