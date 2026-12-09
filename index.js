@@ -7,10 +7,9 @@ if (!process.env.K_SERVICE && !process.env.FUNCTION_NAME) {
 
 const app    = require('./src/app');
 const logger = require('./src/utils/logger');
-const catalogService = require('./src/services/catalogService');
 const { PORT } = require('./src/config/env');
 
-// Catálogo inicializado dinámicamente en el primer request.
+// Catálogo inicializado bajo demanda (lazy) desde catalogService cuando una ruta lo requiere.
 
 // Exporta la app Express como una Cloud Function HTTP llamada "api"
 // Firebase Hosting redirige /api/** a esta función
@@ -18,23 +17,11 @@ const { onRequest } = require('firebase-functions/v2/https');
 const functions = require('firebase-functions/v1');
 const { cleanupUserData } = require('./src/services/userService');
 
-// Middleware para inicializar el catálogo en el primer request (Cold Start)
-let catalogInitialized = false;
-app.use((req, res, next) => {
-  if (!catalogInitialized) {
-    catalogInitialized = true;
-    // No usamos await para no bloquear la primera petición si no es de cartas,
-    // pero si necesitan cartas tendrán que esperar internamente.
-    catalogService.initCatalog().catch(err => logger.error('Error initCatalog:', err));
-  }
-  next();
-});
-
 exports.api = onRequest(
   {
     region: 'us-central1',
-    memory: '256MiB',
-    timeoutSeconds: 30,
+    memory: '512MiB',
+    timeoutSeconds: 60,
     // Las variables de entorno se configuran con:
     // firebase functions:config:set o en Firebase Console → Functions → Configuration
   },

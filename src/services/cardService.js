@@ -90,15 +90,20 @@ async function registerCard(dto, userId) {
     ?? externalCard.image;
 
   // Consultar precio oficial en vivo de TCGPlayer solo si la carta se guarda con código de set
+  // Con timeout de 6s para no bloquear el botón de Agregar si TCGPlayer / TCGCSV tarda en responder
   let livePrice = { marketPrice: null, lowPrice: null };
   if (dto.setCode && dto.setCode.trim()) {
     try {
-      livePrice = await tcgPlayerService.getPriceForCard(
+      const pricePromise = tcgPlayerService.getPriceForCard(
         externalCard.name,
         dto.setCode,
         dto.rarity,
         dto.setName
       );
+      const timeoutPromise = new Promise((_, reject) =>
+        setTimeout(() => reject(new Error('Timeout consultando TCGPlayer')), 6000)
+      );
+      livePrice = await Promise.race([pricePromise, timeoutPromise]);
     } catch (err) {
       logger.warn(`⚠️ Error al consultar precio TCGPlayer para "${externalCard.name}" (${dto.setCode}): ${err.message}`);
     }
@@ -364,16 +369,21 @@ async function syncUserCardPrices(userId, forceAll = false) {
     const rawCards = await cardRepository.findAllRaw(userId);
     // Filtrar únicamente cartas que tengan código de expansión (setCode)
     const cardsWithCode = rawCards.filter(c => !!c.setCode && c.setCode.trim().length > 0);
-    const targetCards = forceAll
+    const outdatedCards = forceAll
       ? cardsWithCode
       : cardsWithCode.filter(c => tcgPlayerService.isPriceOutdated(c.tcgPriceUpdatedAt));
+
+    // En lazy sync automático (forceAll = false), procesar en lotes pequeños (máx. 20 cartas)
+    // para evitar picos de RAM/CPU al volver tras >7 días de inactividad.
+    const LAZY_SYNC_BATCH_SIZE = 20;
+    const targetCards = forceAll ? outdatedCards : outdatedCards.slice(0, LAZY_SYNC_BATCH_SIZE);
 
     if (targetCards.length === 0) {
       logger.info(`✨ No hay cartas con código de set pendientes de actualizar para ${userId}.`);
       return { total: 0, updated: 0, errors: 0 };
     }
 
-    logger.info(`🔄 Iniciando sincronización TCGPlayer para ${userId}: ${targetCards.length} de ${rawCards.length} cartas.`);
+    logger.info(`🔄 Iniciando sincronización TCGPlayer para ${userId}: ${targetCards.length} de ${outdatedCards.length} pendientes (${rawCards.length} total).`);
 
     let updated = 0;
     let errors = 0;

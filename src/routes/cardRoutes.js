@@ -43,6 +43,7 @@ router.get('/portfolio/:slug/cards', cardController.getPortfolioBySlug);
 const refreshPriceLimiter = rateLimit({
   windowMs: 5 * 60 * 1000, // 5 minutos
   max: 60, // hasta 60 consultas cada 5 minutos por IP
+  validate: { forwardedHeader: false },
   message: { success: false, message: 'Demasiadas solicitudes de actualización de precio. Intenta más tarde.' },
 });
 

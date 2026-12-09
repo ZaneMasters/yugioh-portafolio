@@ -11,6 +11,9 @@ const router        = require('./routes');
 
 const app = express();
 
+// Confiar en el proxy de Firebase Hosting / Cloud Run para IP real en rate-limit
+app.set('trust proxy', 1);
+
 // ── Seguridad de Cabeceras (Helmet) ───────────────────────────────────────────
 app.use(helmet({
   crossOriginResourcePolicy: { policy: "cross-origin" },
@@ -30,6 +33,7 @@ app.use(helmet({
 const limiter = rateLimit({
   windowMs: 15 * 60 * 1000, // 15 minutos
   max: 1000, // Límite de 1000 peticiones por IP cada 15 minutos para permitir gestión fluida del inventario
+  validate: { forwardedHeader: false },
   message: { success: false, message: 'Demasiadas peticiones desde esta IP, por favor intenta de nuevo más tarde.' }
 });
 app.use(limiter);

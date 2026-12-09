@@ -106,7 +106,7 @@ function findBestRarityMatch(products, targetRarity) {
 }
 
 const csvAxios = axios.create({
-  timeout: 10000,
+  timeout: 6000,
   headers: {
     'Accept': 'application/json',
     'User-Agent': 'YugiohPortfolio/1.0 (https://yugioh-8fc03.web.app)',
@@ -114,7 +114,7 @@ const csvAxios = axios.create({
 });
 
 const tcgAxios = axios.create({
-  timeout: 10000,
+  timeout: 5000,
   headers: {
     'Content-Type': 'application/json',
     'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0.0.0 Safari/537.36',
@@ -167,11 +167,17 @@ async function getGroupProductsAndPrices(groupId) {
 
     groupDataCache.set(groupId, data);
 
-    // Limpieza periódica de caché
-    if (groupDataCache.size > 200) {
+    // Límite estricto LRU para evitar consumo excesivo de RAM en Cloud Functions
+    // (cada set completo de TCGCSV puede pesar 1-3 MB en memoria)
+    const MAX_CACHED_GROUPS = 15;
+    if (groupDataCache.size > MAX_CACHED_GROUPS) {
       const now = Date.now();
       for (const [k, v] of groupDataCache.entries()) {
         if (now > v.expiresAt) groupDataCache.delete(k);
+      }
+      while (groupDataCache.size > MAX_CACHED_GROUPS) {
+        const oldestKey = groupDataCache.keys().next().value;
+        groupDataCache.delete(oldestKey);
       }
     }
 

@@ -196,10 +196,12 @@ const loadFromStorage = async () => {
 const loadFromYGOProdeck = async () => {
   try {
     logger.info('📦 Descargando catálogo fresco de YGOProdeck...');
-    const response = await axios.get(YGO_API_ALL_CARDS_URL);
-    const cards    = response.data.data;
+    let response = await axios.get(YGO_API_ALL_CARDS_URL, { timeout: 25000 });
+    let cards    = response.data.data;
+    response     = null; // Liberar referencia HTTP cuanto antes para GC
 
     catalog  = buildIndex(cards);
+    cards    = null; // Liberar array crudo antes de serializar backup
     isLoaded = true;
     catalogMetadata = {
       lastUpdated: new Date().toISOString(),
@@ -209,17 +211,24 @@ const loadFromYGOProdeck = async () => {
     };
     logger.info(`✅ Catálogo descargado en RAM: ${catalog.length} cartas.`);
 
-    // Guardar backup en Storage envuelto con versión de esquema (sin await)
+    // Guardar backup comprimido (gzip) en Storage con await:
+    // En Cloud Functions v2 la CPU se congela al responder el HTTP request,
+    // así que esperar el upload (~300-600ms con gzip) garantiza que el backup
+    // quede actualizado y los siguientes cold starts no vuelvan a descargar todo.
     const storage = getStorage();
     if (storage) {
-      const backupPayload = JSON.stringify({ version: CATALOG_SCHEMA_VERSION, cards: catalog });
-      storage.file(BACKUP_FILENAME)
-        .save(backupPayload, {
+      try {
+        const backupPayload = JSON.stringify({ version: CATALOG_SCHEMA_VERSION, cards: catalog });
+        await storage.file(BACKUP_FILENAME).save(backupPayload, {
+          gzip: true,
+          resumable: false,
           contentType: 'application/json',
           metadata: { cacheControl: 'public, max-age=604800' }, // 7 días
-        })
-        .then(() => logger.info(`☁️  Backup v${CATALOG_SCHEMA_VERSION} actualizado en Firebase Storage (${BACKUP_FILENAME}).`))
-        .catch(err => logger.warn(`⚠️  No se pudo guardar backup en Storage: ${err.message}`));
+        });
+        logger.info(`☁️  Backup v${CATALOG_SCHEMA_VERSION} actualizado en Firebase Storage (${BACKUP_FILENAME}).`);
+      } catch (err) {
+        logger.warn(`⚠️  No se pudo guardar backup en Storage: ${err.message}`);
+      }
     }
 
     return true;
@@ -248,7 +257,12 @@ let initPromise = null;
 
 const initCatalog = () => {
   if (!initPromise) {
-    initPromise = _initCatalogInternal();
+    initPromise = _initCatalogInternal().finally(() => {
+      if (!isLoaded) {
+        // Si falló la inicialización, limpiar la promesa para que el siguiente request pueda reintentar
+        initPromise = null;
+      }
+    });
   }
   return initPromise;
 };
