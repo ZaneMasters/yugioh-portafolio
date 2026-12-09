@@ -24,6 +24,15 @@ api.interceptors.response.use(
   async (error) => {
     const originalRequest = error.config
 
+    // Reintento automático único para peticiones GET ante microcortes de red (ej. ERR_NETWORK_CHANGED)
+    const isNetworkError = !error.response && error.code !== 'ERR_CANCELED' && error.name !== 'CanceledError'
+    const isGet = (originalRequest?.method || 'get').toLowerCase() === 'get'
+    if (isNetworkError && isGet && originalRequest && !originalRequest._networkRetry) {
+      originalRequest._networkRetry = true
+      await new Promise((r) => setTimeout(r, 700))
+      return api(originalRequest)
+    }
+
     // Si recibimos 401 (token expirado) y no hemos reintentado aún esta petición
     if (error.response?.status === 401 && originalRequest && !originalRequest._retry) {
       originalRequest._retry = true

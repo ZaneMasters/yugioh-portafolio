@@ -21,9 +21,12 @@ export default function LoginPage() {
   const handleSubmit = async (e) => {
     e.preventDefault()
     setLoading(true)
-    const ok = await login(email, password)
-    if (ok) navigate('/admin/search', { replace: true })
-    setLoading(false)
+    try {
+      const ok = await login(email, password)
+      if (ok) navigate('/admin/search', { replace: true })
+    } finally {
+      setLoading(false)
+    }
   }
 
   if (authLoading) {
