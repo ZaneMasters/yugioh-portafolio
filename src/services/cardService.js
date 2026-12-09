@@ -369,16 +369,21 @@ async function syncUserCardPrices(userId, forceAll = false) {
     const rawCards = await cardRepository.findAllRaw(userId);
     // Filtrar únicamente cartas que tengan código de expansión (setCode)
     const cardsWithCode = rawCards.filter(c => !!c.setCode && c.setCode.trim().length > 0);
-    const targetCards = forceAll
+    const outdatedCards = forceAll
       ? cardsWithCode
       : cardsWithCode.filter(c => tcgPlayerService.isPriceOutdated(c.tcgPriceUpdatedAt));
+
+    // En lazy sync automático (forceAll = false), procesar en lotes pequeños (máx. 20 cartas)
+    // para evitar picos de RAM/CPU al volver tras >7 días de inactividad.
+    const LAZY_SYNC_BATCH_SIZE = 20;
+    const targetCards = forceAll ? outdatedCards : outdatedCards.slice(0, LAZY_SYNC_BATCH_SIZE);
 
     if (targetCards.length === 0) {
       logger.info(`✨ No hay cartas con código de set pendientes de actualizar para ${userId}.`);
       return { total: 0, updated: 0, errors: 0 };
     }
 
-    logger.info(`🔄 Iniciando sincronización TCGPlayer para ${userId}: ${targetCards.length} de ${rawCards.length} cartas.`);
+    logger.info(`🔄 Iniciando sincronización TCGPlayer para ${userId}: ${targetCards.length} de ${outdatedCards.length} pendientes (${rawCards.length} total).`);
 
     let updated = 0;
     let errors = 0;

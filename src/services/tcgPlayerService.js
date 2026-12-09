@@ -167,11 +167,17 @@ async function getGroupProductsAndPrices(groupId) {
 
     groupDataCache.set(groupId, data);
 
-    // Limpieza periódica de caché
-    if (groupDataCache.size > 200) {
+    // Límite estricto LRU para evitar consumo excesivo de RAM en Cloud Functions
+    // (cada set completo de TCGCSV puede pesar 1-3 MB en memoria)
+    const MAX_CACHED_GROUPS = 15;
+    if (groupDataCache.size > MAX_CACHED_GROUPS) {
       const now = Date.now();
       for (const [k, v] of groupDataCache.entries()) {
         if (now > v.expiresAt) groupDataCache.delete(k);
+      }
+      while (groupDataCache.size > MAX_CACHED_GROUPS) {
+        const oldestKey = groupDataCache.keys().next().value;
+        groupDataCache.delete(oldestKey);
       }
     }
 
