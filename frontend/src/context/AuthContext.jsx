@@ -125,19 +125,41 @@ export function AuthProvider({ children }) {
 
   /**
    * Login con email + contraseña.
+   * Reintenta automáticamente ante microcortes de red del navegador (ej. ERR_NETWORK_CHANGED).
    */
   const login = async (email, password) => {
+    const MAX_NETWORK_RETRIES = 2
     try {
       queryClient.clear()
       localStorage.setItem(LAST_ACTIVITY_KEY, Date.now().toString())
-      await signInWithEmailAndPassword(auth, email, password)
-      toast.success('¡Bienvenido al panel de administración!')
-      return true
+
+      let lastErr
+      for (let attempt = 0; attempt <= MAX_NETWORK_RETRIES; attempt++) {
+        try {
+          await signInWithEmailAndPassword(auth, email, password)
+          toast.success('¡Bienvenido al panel de administración!')
+          return true
+        } catch (err) {
+          lastErr = err
+          const isNetworkErr =
+            err?.code === 'auth/network-request-failed' ||
+            /network/i.test(err?.message || '')
+
+          if (isNetworkErr && attempt < MAX_NETWORK_RETRIES) {
+            await new Promise((r) => setTimeout(r, 600 * (attempt + 1)))
+            continue
+          }
+          throw err
+        }
+      }
+      throw lastErr
     } catch (err) {
       const msg = err.code === 'auth/invalid-credential'
         ? 'Email o contraseña incorrectos'
         : err.code === 'auth/too-many-requests'
         ? 'Demasiados intentos fallidos. Espera un momento.'
+        : err.code === 'auth/network-request-failed'
+        ? 'Se interrumpió la conexión de red. Verifica tu internet e intenta de nuevo.'
         : 'Error al iniciar sesión'
       toast.error(msg)
       return false
