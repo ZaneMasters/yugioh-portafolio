@@ -25,6 +25,14 @@ const syncingUsers = new Set();
 
 const INVENTORY_CACHE_PREFIX = 'inventory:';
 const INVENTORY_TTL          = 15 * 60; // 15 minutos
+const NO_PRICE_COOLDOWN_MS   = 12 * 60 * 60 * 1000; // 12h sin reconsultar cartas sin precio en TCGPlayer
+
+// Evita reconsultar en bucle cartas cuyo código/rareza no tiene precio en TCGPlayer
+const recentlyCheckedNoPrice = new Map();
+
+function rawInventoryKey(userId) {
+  return `${INVENTORY_CACHE_PREFIX}${userId || 'global'}:raw`;
+}
 
 /** Genera la clave de caché por usuario y filtros */
 function inventoryKey(userId, filters = {}) {
@@ -42,6 +50,40 @@ function invalidateInventoryCache(userId) {
   }
   memCache.delete('public_users_summary');
   logger.debug(`🗑️  Inventory cache invalidated → userId: ${userId || 'global'}`);
+}
+
+/**
+ * Actualiza o inserta una carta directamente en el caché RAM (`:raw`) del usuario
+ * sin obligar a releer todo el inventario desde Firestore (ahorra cientos de lecturas por mutación).
+ */
+function upsertInventoryCacheCard(userId, card, invalidatePublicSummary = false) {
+  const rawKey = rawInventoryKey(userId);
+  const rawCards = memCache.get(rawKey);
+  if (Array.isArray(rawCards) && card?.id) {
+    const idx = rawCards.findIndex(c => c.id === card.id);
+    if (idx !== -1) {
+      rawCards[idx] = { ...rawCards[idx], ...card };
+    } else {
+      rawCards.unshift(card);
+    }
+    memCache.set(rawKey, rawCards, INVENTORY_TTL);
+  }
+  if (invalidatePublicSummary) {
+    memCache.delete('public_users_summary');
+  }
+}
+
+/**
+ * Elimina una carta directamente del caché RAM (`:raw`) del usuario sin releer Firestore.
+ */
+function removeInventoryCacheCard(userId, cardId) {
+  const rawKey = rawInventoryKey(userId);
+  const rawCards = memCache.get(rawKey);
+  if (Array.isArray(rawCards) && cardId) {
+    const filtered = rawCards.filter(c => c.id !== cardId);
+    memCache.set(rawKey, filtered, INVENTORY_TTL);
+  }
+  memCache.delete('public_users_summary');
 }
 
 // ── Registrar carta ────────────────────────────────────────────────────────────
@@ -80,7 +122,7 @@ async function registerCard(dto, userId) {
       userId
     );
     logger.info(`♻️  Carta duplicada. Cantidad actualizada: ${existing.name} → ${updatedQuantity}`);
-    invalidateInventoryCache(userId);
+    upsertInventoryCacheCard(userId, updated, false);
     return { card: updated, created: false };
   }
 
@@ -144,7 +186,7 @@ async function registerCard(dto, userId) {
   });
 
   userRepository.adjustCounters(userId, { inventoryDelta: 1 }).catch(() => {});
-  invalidateInventoryCache(userId);
+  upsertInventoryCacheCard(userId, newCard, true);
 
   // ── Subida de imagen en segundo plano (fire-and-forget) ────────────────────────
   // Subimos el arte específico elegido por el usuario (no siempre el primero)
@@ -153,7 +195,7 @@ async function registerCard(dto, userId) {
       .then(async (storageUrl) => {
         if (storageUrl && storageUrl !== selectedImageUrl) {
           await cardRepository.update(newCard.id, { image: storageUrl }, null);
-          invalidateInventoryCache(userId);
+          upsertInventoryCacheCard(userId, { id: newCard.id, image: storageUrl }, false);
           logger.info(`🔄 Imagen actualizada a Storage para carta: ${externalCard.name} (arte: ${selectedImageId})`);
         }
       })
@@ -197,9 +239,14 @@ async function listCards(filters = {}, userId = null, pagination = {}) {
   }
 
   // ── Lazy Sync semanal en segundo plano (fire-and-forget) ──────────────────────
-  // Solo sincronizar cartas que tengan código de expansión (setCode)
+  // Solo sincronizar cartas que tengan código de expansión (setCode) y no estén en cooldown
   if (userId && !syncingUsers.has(userId) && Array.isArray(rawCards) && rawCards.length > 0) {
-    const hasOutdated = rawCards.some(c => !!c.setCode && tcgPlayerService.isPriceOutdated(c.tcgPriceUpdatedAt));
+    const now = Date.now();
+    const hasOutdated = rawCards.some((c) => {
+      if (!c.setCode || !tcgPlayerService.isPriceOutdated(c.tcgPriceUpdatedAt)) return false;
+      const lastMiss = recentlyCheckedNoPrice.get(c.id);
+      return !lastMiss || (now - lastMiss) >= NO_PRICE_COOLDOWN_MS;
+    });
     if (hasOutdated) {
       setImmediate(() => {
         syncUserCardPrices(userId, false).catch(err => {
@@ -334,7 +381,7 @@ async function updateCard(id, dto, userId) {
   if (dto.language        !== undefined) updates.language        = dto.language;
 
   const card = await cardRepository.update(id, updates, userId);
-  invalidateInventoryCache(userId);
+  upsertInventoryCacheCard(userId, card, false);
   return card;
 }
 
@@ -343,7 +390,7 @@ async function updateCard(id, dto, userId) {
 async function deleteCard(id, userId) {
   const result = await cardRepository.delete(id, userId);
   userRepository.adjustCounters(userId, { inventoryDelta: -1 }).catch(() => {});
-  invalidateInventoryCache(userId);
+  removeInventoryCacheCard(userId, id);
   return result;
 }
 
@@ -366,12 +413,24 @@ async function syncUserCardPrices(userId, forceAll = false) {
 
   syncingUsers.add(userId);
   try {
-    const rawCards = await cardRepository.findAllRaw(userId);
+    // Reutilizar caché RAM si existe para evitar releer todo el inventario en Firestore
+    const rawKey = rawInventoryKey(userId);
+    let rawCards = memCache.get(rawKey);
+    if (!Array.isArray(rawCards)) {
+      rawCards = await cardRepository.findAllRaw(userId);
+      memCache.set(rawKey, rawCards, INVENTORY_TTL);
+    }
+
     // Filtrar únicamente cartas que tengan código de expansión (setCode)
+    const now = Date.now();
     const cardsWithCode = rawCards.filter(c => !!c.setCode && c.setCode.trim().length > 0);
     const outdatedCards = forceAll
       ? cardsWithCode
-      : cardsWithCode.filter(c => tcgPlayerService.isPriceOutdated(c.tcgPriceUpdatedAt));
+      : cardsWithCode.filter((c) => {
+          if (!tcgPlayerService.isPriceOutdated(c.tcgPriceUpdatedAt)) return false;
+          const lastMiss = recentlyCheckedNoPrice.get(c.id);
+          return !lastMiss || (now - lastMiss) >= NO_PRICE_COOLDOWN_MS;
+        });
 
     // En lazy sync automático (forceAll = false), procesar en lotes pequeños (máx. 20 cartas)
     // para evitar picos de RAM/CPU al volver tras >7 días de inactividad.
@@ -406,7 +465,12 @@ async function syncUserCardPrices(userId, forceAll = false) {
           };
 
           await cardRepository.update(card.id, updates, userId);
+          upsertInventoryCacheCard(userId, { id: card.id, ...updates }, false);
+          recentlyCheckedNoPrice.delete(card.id);
           updated++;
+        } else {
+          // Recordar temporalmente en RAM que no hubo precio para no reintentar en cada recarga
+          recentlyCheckedNoPrice.set(card.id, Date.now());
         }
 
         // Breve pausa para no saturar la API
@@ -416,9 +480,6 @@ async function syncUserCardPrices(userId, forceAll = false) {
         errors++;
       }
     }
-
-    // Siempre invalidar la caché de inventario al terminar la sincronización
-    invalidateInventoryCache(userId);
 
     logger.info(`✅ Sincronización TCGPlayer completada para ${userId}: ${updated} cartas actualizadas, ${errors} errores.`);
     return { total: targetCards.length, updated, errors };
@@ -463,7 +524,7 @@ async function syncSingleCardPrice(id, userId) {
   };
 
   const updatedCard = await cardRepository.update(id, updates, userId);
-  invalidateInventoryCache(userId);
+  upsertInventoryCacheCard(userId, updatedCard, false);
   logger.info(`💲 Precio TCGPlayer actualizado para carta "${card.name}": $${chosenPrice} USD`);
   return updatedCard;
 }
@@ -546,7 +607,7 @@ async function refreshCardPricePublic(id) {
   };
 
   await cardRepository.update(card.id, updates, card.userId);
-  invalidateInventoryCache(card.userId);
+  upsertInventoryCacheCard(card.userId, { id: card.id, ...updates }, false);
   logger.info(`💲 [Cart Refresh] Precio TCGPlayer actualizado para "${card.name}" (${card.setCode}): $${chosenPrice} USD`);
 
   return {
